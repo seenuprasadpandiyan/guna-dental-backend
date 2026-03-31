@@ -4,7 +4,6 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
-const cron = require("node-cron");
 const { createClient } = require("@supabase/supabase-js");
 const twilio = require("twilio");
 
@@ -23,96 +22,77 @@ const supabase = createClient(
 );
 
 // ✅ CRON JOB (RUN DAILY 9AM)
-cron.schedule("0 9 * * *", async () => {
-  console.log("Running reminder job...");
-
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-
-  const dateStr = tomorrow.toISOString().split("T")[0];
-  console.log("Looking for date:", dateStr);
-
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("*")
-    .eq("date", dateStr)
-    .eq("reminder_sent", false);
-
-  if (error) {
-    console.error(error);
-    return;
-  }
-
-  if (data) {
-  for (const appt of data) {
-    const message = `Reminder: Hi ${appt.name}, your appointment is tomorrow at ${appt.time}`;
-
-    await client.messages.create({
-      body: message,
-      from: process.env.TWILIO_WHATSAPP_NUMBER,
-      to: `whatsapp:+91${appt.phone}`
-    });
-
-    console.log("WhatsApp sent to:", appt.phone);
-
-    const { error: updateError } = await supabase
-        .from("appointments")
-        .update({ reminder_sent: true })
-        .eq("id", appt.id);
-
-    if (updateError) {
-        console.error("Update failed:", updateError);
-    }
-  }
-}
-});
 
 app.get("/", (req, res) => {
   res.send("Backend working ✅");
 });
 
 app.get("/send-reminders", async (req, res) => {
-  console.log("Manual reminder trigger...");
+  try {
+    console.log("Manual reminder trigger...");
 
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
+    // ✅ STEP 1: TIME CHECK (India Time)
+    const now = new Date();
 
-  const dateStr = tomorrow.toISOString().split("T")[0];
-  console.log("Looking for date:", dateStr);
+    const indiaTime = new Date(
+      now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" })
+    );
 
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("*")
-    .eq("date", dateStr)
-    .eq("reminder_sent", false);
+    const hour = indiaTime.getHours();
+    const minutes = indiaTime.getMinutes();
 
-  if (error) {
-    console.error(error);
-    return res.send("Error fetching data");
-  }
+    console.log("Current IST Hour:", hour);
 
-  if (!data || data.length === 0) {
-    return res.send("No reminders to send");
-  }
+    if (!(hour === 9 && minutes < 5)) {
+      return res.send("Not scheduled time");
+    }
 
-  for (const appt of data) {
-    const message = `Reminder: Hi ${appt.name}, your appointment is tomorrow at ${appt.time}`;
+    // ✅ EXISTING LOGIC CONTINUES
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
 
-    await client.messages.create({
-      body: message,
-      from: process.env.TWILIO_WHATSAPP_NUMBER,
-      to: `whatsapp:+91${appt.phone}`
-    });
+    const dateStr = tomorrow.toISOString().split("T")[0];
+    console.log("Looking for date:", dateStr);
 
-    console.log("WhatsApp sent to:", appt.phone);
-
-    await supabase
+    const { data, error } = await supabase
       .from("appointments")
-      .update({ reminder_sent: true })
-      .eq("id", appt.id);
-  }
+      .select("*")
+      .eq("date", dateStr)
+      .eq("reminder_sent", false);
 
-  res.send("Reminders processed ✅");
+    if (error) {
+      console.error(error);
+      return res.send("Error fetching data");
+    }
+
+    if (!data || data.length === 0) {
+      console.log("No appointments found for tomorrow");
+      return res.send("No reminders to send");
+    }
+    
+    for (const appt of data) {
+      const message = `Reminder: Hi ${appt.name}, your appointment is tomorrow at ${appt.time}`;
+
+      await client.messages.create({
+        body: message,
+        from: process.env.TWILIO_WHATSAPP_NUMBER,
+        to: `whatsapp:+91${appt.phone}`
+      });
+
+      console.log("WhatsApp sent to:", appt.phone);
+
+      await supabase
+        .from("appointments")
+        .update({ reminder_sent: true })
+        .eq("id", appt.id);
+    }
+
+    res.send("Reminders processed ✅");
+
+  } catch (err) {
+    console.error("Error in reminder job:", err);
+    res.status(500).send("Internal Server Error");
+  }
 });
 
 const PORT = process.env.PORT || 5000;
